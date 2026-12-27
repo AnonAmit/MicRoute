@@ -1,8 +1,11 @@
 package com.microute.android.ui
 
 import com.microute.android.data.MicRouteRepository
+import com.microute.android.model.AppTab
 import com.microute.android.model.CapturePresets
+import com.microute.android.model.DiagnosticsSnapshot
 import com.microute.android.model.InputMicDevice
+import com.microute.android.model.MicDeviceKey
 import com.microute.android.model.PresetRoute
 import com.microute.android.model.RouteStatus
 import com.microute.android.model.ShizukuState
@@ -116,6 +119,33 @@ class MicRouteViewModelTest {
     }
 
     @Test
+    fun applyVerified_preservesCheckedAppNameAndPresets() = runTest {
+        val repo = FakeRepository(initialShizuku = ShizukuState.Ready)
+        repo.inputsFlow.value = listOf(bottomMic)
+        val expectedPresets = listOf(
+            PresetRoute(CapturePresets.MIC, 15, "bottom", "A001"),
+            PresetRoute(CapturePresets.VOICE_COMMUNICATION, 15, "bottom", "A001"),
+            PresetRoute(CapturePresets.VOICE_RECOGNITION, 15, "bottom", "A001"),
+        )
+        repo.nextApplyResult = RouteStatus.Verified(
+            deviceLabel = bottomMic.label,
+            key = bottomMic.key,
+            checkedApp = "com.pubg.imobile",
+            source = "MIC",
+            presets = expectedPresets,
+        )
+
+        val vm = MicRouteViewModel(repo)
+        advanceUntilIdle()
+        vm.applySelected()
+        advanceUntilIdle()
+
+        val status = vm.uiState.value.routeStatus as RouteStatus.Verified
+        assertEquals("com.pubg.imobile", status.checkedApp)
+        assertEquals("MIC", status.source)
+    }
+
+    @Test
     fun disconnectSelectedDevice_fallsBackToConnectedInput() = runTest {
         val repo = FakeRepository(initialShizuku = ShizukuState.Ready)
         repo.inputsFlow.value = listOf(bottomMic, usbMic)
@@ -129,6 +159,27 @@ class MicRouteViewModelTest {
         advanceUntilIdle()
 
         assertEquals(bottomMic.key, vm.uiState.value.selectedKey)
+    }
+
+    @Test
+    fun selectDiagnosticsTab_triggersInitialCaptureAndExportWorks() = runTest {
+        val repo = FakeRepository(initialShizuku = ShizukuState.Ready)
+        repo.nextDiagnostics = DiagnosticsSnapshot(
+            capturedAtIso = "2026-12-28T01:00:00Z",
+            manufacturer = "Nothing",
+            model = "A001",
+            sdkInt = 36,
+        )
+        val vm = MicRouteViewModel(repo)
+        advanceUntilIdle()
+
+        vm.selectTab(AppTab.DIAGNOSTICS)
+        advanceUntilIdle()
+
+        assertEquals(AppTab.DIAGNOSTICS, vm.uiState.value.activeTab)
+        assertEquals("A001", vm.uiState.value.diagnostics.model)
+        assertTrue(vm.formatDiagnosticsText().contains("Nothing A001"))
+        assertTrue(vm.formatDiagnosticsJson().contains("\"sdkInt\": 36"))
     }
 
     @Test
@@ -156,6 +207,7 @@ class MicRouteViewModelTest {
         var nextApplyResult: RouteStatus = RouteStatus.Failed("not configured")
         var nextResetResult: RouteStatus = RouteStatus.Failed("not configured")
         var nextReadResult: Result<List<PresetRoute>> = Result.success(emptyList())
+        var nextDiagnostics: DiagnosticsSnapshot = DiagnosticsSnapshot()
 
         override val shizukuState: StateFlow<ShizukuState> = shizukuFlow
         override val connectedInputs: Flow<List<InputMicDevice>> = inputsFlow
@@ -173,5 +225,19 @@ class MicRouteViewModelTest {
         override suspend fun resetPreferredInputs(): RouteStatus = nextResetResult
 
         override suspend fun readPreferredPresets(): Result<List<PresetRoute>> = nextReadResult
+
+        override suspend fun verifyActiveRoute(
+            deviceLabel: String,
+            targetKey: MicDeviceKey,
+            presets: List<PresetRoute>,
+        ): RouteStatus = RouteStatus.RequestedUnverified(deviceLabel, targetKey, presets)
+
+        override suspend fun captureDiagnostics(
+            requestedRoute: String,
+            currentStatus: RouteStatus,
+            cachedPresets: List<PresetRoute>,
+            recordAudioGranted: Boolean,
+            extraErrors: List<String>,
+        ): DiagnosticsSnapshot = nextDiagnostics
     }
 }

@@ -6,12 +6,19 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import com.microute.android.model.AudioEndpointSummary
 import com.microute.android.model.InputMicDevice
 import com.microute.android.routing.InputDeviceCatalog
 import com.microute.android.routing.RawInputDevice
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+
+data class SystemAudioState(
+    val audioMode: String,
+    val micMuted: Boolean,
+    val communicationDevice: String,
+)
 
 class AndroidInputDeviceSource(
     context: Context,
@@ -52,14 +59,62 @@ class AndroidInputDeviceSource(
         return InputDeviceCatalog.filterAndSort(raw)
     }
 
-    fun findDeviceInfo(type: Int, address: String): AudioDeviceInfo? {
-        val manager = audioManager ?: return null
-        val devices = manager.getDevices(AudioManager.GET_DEVICES_INPUTS)
-        val exact = devices.firstOrNull { it.isSource && it.type == type && it.address.orEmpty() == address }
-        if (exact != null) return exact
-        if (address.isEmpty()) {
-            return devices.firstOrNull { it.isSource && it.type == type }
+    fun readAllEndpoints(): List<AudioEndpointSummary> {
+        val manager = audioManager ?: return emptyList()
+        val inputs = manager.getDevices(AudioManager.GET_DEVICES_INPUTS).map { info ->
+            toEndpoint(info, "input")
         }
-        return null
+        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { info ->
+            toEndpoint(info, "output")
+        }
+        return inputs + outputs
+    }
+
+    fun readSystemAudioState(): SystemAudioState {
+        val manager = audioManager ?: return SystemAudioState("UNKNOWN", false, "Unavailable")
+        val mode = when (manager.mode) {
+            AudioManager.MODE_NORMAL -> "MODE_NORMAL"
+            AudioManager.MODE_RINGTONE -> "MODE_RINGTONE"
+            AudioManager.MODE_IN_CALL -> "MODE_IN_CALL"
+            AudioManager.MODE_IN_COMMUNICATION -> "MODE_IN_COMMUNICATION"
+            AudioManager.MODE_CALL_SCREENING -> "MODE_CALL_SCREENING"
+            else -> "MODE_${manager.mode}"
+        }
+        val comm = manager.communicationDevice
+        val commLabel = if (comm == null) {
+            "None"
+        } else {
+            val addr = comm.address.orEmpty().ifBlank { "default" }
+            "${outputOrInputTypeLabel(comm.type)} (id ${comm.id}, addr $addr)"
+        }
+        return SystemAudioState(
+            audioMode = mode,
+            micMuted = manager.isMicrophoneMute,
+            communicationDevice = commLabel,
+        )
+    }
+
+    private fun toEndpoint(info: AudioDeviceInfo, direction: String): AudioEndpointSummary {
+        return AudioEndpointSummary(
+            id = info.id,
+            direction = direction,
+            type = info.type,
+            typeLabel = outputOrInputTypeLabel(info.type),
+            address = info.address.orEmpty(),
+            productName = info.productName?.toString().orEmpty(),
+        )
+    }
+
+    private fun outputOrInputTypeLabel(type: Int): String = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "Built-in earpiece"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Built-in speaker"
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Wired headphones"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
+        AudioDeviceInfo.TYPE_TELEPHONY -> "Telephony"
+        AudioDeviceInfo.TYPE_FM_TUNER -> "FM tuner"
+        AudioDeviceInfo.TYPE_REMOTE_SUBMIX -> "Remote submix"
+        28 -> "Echo reference" // AudioDeviceInfo.TYPE_ECHO_REFERENCE (@hide in SDK 36; verified in Phase 0)
+        AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE speaker"
+        else -> InputDeviceCatalog.typeLabel(type)
     }
 }

@@ -118,6 +118,22 @@ class ShizukuClient(
         }
     }
 
+    fun isShizukuInstalledPublic(): Boolean = isShizukuInstalled()
+
+    fun getShizukuVersionLabel(): String {
+        val pkgVersion = try {
+            context.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0).versionName.orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        val apiVersion = try {
+            if (Shizuku.pingBinder()) "API ${Shizuku.getVersion()}" else ""
+        } catch (_: Throwable) {
+            ""
+        }
+        return listOf(pkgVersion, apiVersion).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
     private fun isShizukuInstalled(): Boolean {
         return try {
             context.packageManager.getPackageInfo(SHIZUKU_PACKAGE, 0)

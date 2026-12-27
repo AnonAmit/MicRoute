@@ -55,6 +55,54 @@ class ShizukuProcessClient(
         capturePresets.joinToString(","),
     )
 
+    /**
+     * Captures a read-only dumpsys snapshot for an allowlisted audio service via Shizuku.
+     */
+    suspend fun captureDumpsys(serviceName: String): Result<String> = mutex.withLock {
+        if (serviceName !in ALLOWED_DUMPSYS_SERVICES) {
+            return@withLock Result.failure(IllegalArgumentException("Unsupported service: $serviceName"))
+        }
+        withContext(Dispatchers.IO) {
+            val binder = Shizuku.getBinder()
+                ?: return@withContext Result.failure(IllegalStateException("Shizuku binder is null."))
+            val service = IShizukuService.Stub.asInterface(binder)
+                ?: return@withContext Result.failure(IllegalStateException("Failed to bind IShizukuService interface."))
+
+            val cmd = arrayOf("/system/bin/dumpsys", serviceName)
+            var process: IRemoteProcess? = null
+            try {
+                process = service.newProcess(cmd, null, null)
+                    ?: return@withContext Result.failure(IllegalStateException("Shizuku newProcess returned null."))
+                val (stdout, stderr, finished) = coroutineScope {
+                    val outDeferred = async(Dispatchers.IO) { readAll(process.inputStream) }
+                    val errDeferred = async(Dispatchers.IO) { readAll(process.errorStream) }
+                    val done = process.waitForTimeout(DUMPSYS_TIMEOUT_MS, TimeUnit.MILLISECONDS.name)
+                    if (!done) {
+                        runCatching { process.destroy() }
+                    }
+                    Triple(outDeferred.await(), errDeferred.await(), done)
+                }
+                if (!finished) {
+                    Result.failure(IllegalStateException("Timed out reading dumpsys $serviceName."))
+                } else if (stdout.isBlank() && stderr.isNotBlank()) {
+                    Result.failure(IllegalStateException(stderr.trim().take(300)))
+                } else {
+                    Result.success(stdout)
+                }
+            } catch (t: Throwable) {
+                Result.failure(t)
+            } finally {
+                if (process != null) {
+                    runCatching {
+                        if (process.alive()) {
+                            process.destroy()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun runCli(vararg args: String): CliResult = mutex.withLock {
         withContext(Dispatchers.IO) {
             val binder = Shizuku.getBinder()
@@ -140,6 +188,12 @@ class ShizukuProcessClient(
     companion object {
         const val CLI_CLASS_NAME = "com.microute.android.cli.MicRouteCli"
         private const val PROCESS_TIMEOUT_MS = 10_000L
+        private const val DUMPSYS_TIMEOUT_MS = 10_000L
+        private val ALLOWED_DUMPSYS_SERVICES = setOf(
+            "audio",
+            "media.audio_policy",
+            "media.audio_flinger",
+        )
 
         internal fun parseCliOutput(stdout: String, stderr: String, exitValue: Int): CliResult {
             var code: Int? = null

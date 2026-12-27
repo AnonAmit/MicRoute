@@ -1,16 +1,23 @@
 package com.microute.android.data
 
+import android.os.Build
+import com.microute.android.diagnostics.DumpsysExcerpts
+import com.microute.android.model.ActiveRecordingInfo
 import com.microute.android.model.CapturePresets
+import com.microute.android.model.DiagnosticsSnapshot
 import com.microute.android.model.InputMicDevice
+import com.microute.android.model.MicDeviceKey
 import com.microute.android.model.PresetRoute
 import com.microute.android.model.RouteStatus
 import com.microute.android.model.ShizukuState
+import com.microute.android.routing.ActiveRecordingParser
 import com.microute.android.routing.InputDeviceCatalog
 import com.microute.android.service.MicRouteUserService
 import com.microute.android.shizuku.ShizukuClient
 import com.microute.android.shizuku.ShizukuProcessClient
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import java.time.Instant
 
 interface MicRouteRepository {
     val shizukuState: StateFlow<ShizukuState>
@@ -23,6 +30,18 @@ interface MicRouteRepository {
     suspend fun applyPreferredInput(device: InputMicDevice): RouteStatus
     suspend fun resetPreferredInputs(): RouteStatus
     suspend fun readPreferredPresets(): Result<List<PresetRoute>>
+    suspend fun verifyActiveRoute(
+        deviceLabel: String,
+        targetKey: MicDeviceKey,
+        presets: List<PresetRoute>,
+    ): RouteStatus
+    suspend fun captureDiagnostics(
+        requestedRoute: String,
+        currentStatus: RouteStatus,
+        cachedPresets: List<PresetRoute>,
+        recordAudioGranted: Boolean,
+        extraErrors: List<String>,
+    ): DiagnosticsSnapshot
 }
 
 class DefaultMicRouteRepository(
@@ -59,9 +78,9 @@ class DefaultMicRouteRepository(
         val cli = processClient.applyPreferredInput(device.type, device.address, CapturePresets.TARGET)
         if (cli.code == MicRouteUserService.AUDIO_SYSTEM_SUCCESS) {
             return if (InputDeviceCatalog.allPresetsMatch(cli.presets, device.key, CapturePresets.TARGET)) {
-                RouteStatus.RequestedUnverified(
+                verifyActiveRoute(
                     deviceLabel = device.label,
-                    key = device.key,
+                    targetKey = device.key,
                     presets = cli.presets,
                 )
             } else {
@@ -99,9 +118,9 @@ class DefaultMicRouteRepository(
 
         val presets = InputDeviceCatalog.parsePresetEntries(rawReadback)
         return if (InputDeviceCatalog.allPresetsMatch(presets, device.key, CapturePresets.TARGET)) {
-            RouteStatus.RequestedUnverified(
+            verifyActiveRoute(
                 deviceLabel = device.label,
-                key = device.key,
+                targetKey = device.key,
                 presets = presets,
             )
         } else {
@@ -184,6 +203,144 @@ class DefaultMicRouteRepository(
             }
             InputDeviceCatalog.parsePresetEntries(raw)
         }
+    }
+
+    override suspend fun verifyActiveRoute(
+        deviceLabel: String,
+        targetKey: MicDeviceKey,
+        presets: List<PresetRoute>,
+    ): RouteStatus {
+        val audioRes = processClient.captureDumpsys("audio")
+        val policyRes = processClient.captureDumpsys("media.audio_policy")
+        val audioText = audioRes.getOrNull().orEmpty()
+        val policyText = policyRes.getOrNull().orEmpty()
+
+        val recordings = if (audioText.isNotBlank() && policyText.isNotBlank()) {
+            ActiveRecordingParser.parseActiveRecordings(audioText, policyText)
+        } else {
+            emptyList()
+        }
+        val matched = ActiveRecordingParser.findMatchingRecording(recordings, targetKey)
+        if (matched != null) {
+            return RouteStatus.Verified(
+                deviceLabel = deviceLabel,
+                key = targetKey,
+                checkedApp = matched.packageName,
+                source = matched.source,
+                presets = presets,
+            )
+        }
+
+        val detail = when {
+            audioRes.isFailure || policyRes.isFailure ->
+                "Preset readback matched; could not inspect active recordings via dumpsys."
+            recordings.isEmpty() ->
+                "Preset readback matched; no active recording running to verify."
+            else -> {
+                val other = recordings.first()
+                "Active recording (${other.packageName}) reported ${other.deviceTypeName} @:${other.deviceAddress}."
+            }
+        }
+        return RouteStatus.RequestedUnverified(
+            deviceLabel = deviceLabel,
+            key = targetKey,
+            presets = presets,
+            detail = detail,
+        )
+    }
+
+    override suspend fun captureDiagnostics(
+        requestedRoute: String,
+        currentStatus: RouteStatus,
+        cachedPresets: List<PresetRoute>,
+        recordAudioGranted: Boolean,
+        extraErrors: List<String>,
+    ): DiagnosticsSnapshot {
+        val shizukuNow = shizukuClient.refreshState()
+        val sysState = inputDeviceSource.readSystemAudioState()
+        val endpoints = inputDeviceSource.readAllEndpoints()
+        val errors = extraErrors.toMutableList()
+
+        var presets = cachedPresets
+        var recordings: List<ActiveRecordingInfo> = emptyList()
+        var audioExcerpt = ""
+        var policyExcerpt = ""
+        var flingerExcerpt = ""
+
+        if (shizukuNow == ShizukuState.Ready) {
+            readPreferredPresets().fold(
+                onSuccess = { presets = it },
+                onFailure = { errors.add("Preset readback failed: ${it.message}") },
+            )
+            val audioDump = processClient.captureDumpsys("audio")
+            val policyDump = processClient.captureDumpsys("media.audio_policy")
+            val flingerDump = processClient.captureDumpsys("media.audio_flinger")
+
+            val rawAudio = audioDump.getOrElse {
+                errors.add("dumpsys audio failed: ${it.message}")
+                ""
+            }
+            val rawPolicy = policyDump.getOrElse {
+                errors.add("dumpsys media.audio_policy failed: ${it.message}")
+                ""
+            }
+            val rawFlinger = flingerDump.getOrElse {
+                errors.add("dumpsys media.audio_flinger failed: ${it.message}")
+                ""
+            }
+
+            if (rawAudio.isNotBlank() && rawPolicy.isNotBlank()) {
+                recordings = ActiveRecordingParser.parseActiveRecordings(rawAudio, rawPolicy)
+            }
+            audioExcerpt = DumpsysExcerpts.extractAudio(rawAudio)
+            policyExcerpt = DumpsysExcerpts.extractAudioPolicy(rawPolicy)
+            flingerExcerpt = DumpsysExcerpts.extractAudioFlinger(rawFlinger)
+        }
+
+        val actualRoute = when {
+            recordings.isNotEmpty() -> {
+                val primary = recordings.firstOrNull { it.packageName == "com.pubg.imobile" }
+                    ?: recordings.first()
+                val addr = primary.deviceAddress.ifBlank { "default" }
+                "${primary.deviceTypeName} @:$addr (${primary.packageName}, ${primary.source})"
+            }
+            currentStatus is RouteStatus.Verified ->
+                "${currentStatus.deviceLabel} (${currentStatus.checkedApp}, ${currentStatus.source})"
+            else -> "No active recording detected"
+        }
+
+        val shizukuStatusLabel = when (shizukuNow) {
+            ShizukuState.NotInstalled -> "Not installed"
+            ShizukuState.NotRunning -> "Not running"
+            is ShizukuState.Unsupported -> "Unsupported (${shizukuNow.reason})"
+            is ShizukuState.PermissionDenied -> "Permission denied"
+            ShizukuState.Ready -> "Ready"
+        }
+
+        return DiagnosticsSnapshot(
+            capturedAtIso = Instant.now().toString(),
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+            device = Build.DEVICE,
+            androidRelease = Build.VERSION.RELEASE,
+            sdkInt = Build.VERSION.SDK_INT,
+            buildDisplay = Build.DISPLAY,
+            shizukuStatus = shizukuStatusLabel,
+            shizukuVersion = shizukuClient.getShizukuVersionLabel(),
+            recordAudioGranted = recordAudioGranted,
+            audioMode = sysState.audioMode,
+            micMuted = sysState.micMuted,
+            communicationDevice = sysState.communicationDevice,
+            requestedRoute = requestedRoute,
+            actualRoute = actualRoute,
+            activeRecordings = recordings,
+            devices = endpoints,
+            preferredPresets = presets,
+            errors = errors,
+            dumpsysAudioExcerpt = audioExcerpt,
+            dumpsysAudioPolicyExcerpt = policyExcerpt,
+            dumpsysAudioFlingerExcerpt = flingerExcerpt,
+        )
     }
 
     private fun checkReadyStatus(): RouteStatus? = when (val s = shizukuClient.refreshState()) {
