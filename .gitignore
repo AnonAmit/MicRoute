@@ -1,0 +1,27 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+app/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local config & signing
+local.properties
+*.jks
+*.keystore
+*.idsig
+
+# Build artifacts (published via GitHub Releases, not git history)
+*.apk
+*.aab
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+captures/
+
+# Local Phase 0 build output & raw device dumpsys logs (contain device/app metadata)
+phase0/build/
+phase0/*.txt
