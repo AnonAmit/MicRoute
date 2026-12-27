@@ -20,12 +20,15 @@
 ## Screenshots
 
 <div align="center">
-  <img src="docs/screenshots/home.png" alt="MicRoute Home screen on Nothing Phone 2 Pro (Android 16)" width="300" />
-  <br />
-  <sub><b>Home screen</b> — Shizuku state, route status pill, connected mic picker, Apply, Reset, and Launch BGMI (captured on CMF by Nothing Phone 2 Pro, Android 16 / Nothing OS 4.1).</sub>
-</div>
 
-> More screenshots (`Mic Test` and `Diagnostics`) can be added under `docs/screenshots/`.
+| Home | Mic Test | Diagnostics |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/home.png" alt="MicRoute Home screen" width="240" /> | <img src="docs/screenshots/mic-test.jpg" alt="MicRoute Mic Test screen with live waveform" width="240" /> | <img src="docs/screenshots/diagnostics.png" alt="MicRoute Diagnostics screen" width="240" /> |
+| Input picker, status pills, Apply/Reset, Launch BGMI | Consent, live dBFS meter, 64-bar waveform, in-memory record/play | Device & audio state, active recordings, dumpsys & TXT/JSON export |
+
+<sub>Captured on CMF by Nothing Phone 2 Pro (Android 16 / Nothing OS 4.1, Shizuku 13.6.0).</sub>
+
+</div>
 
 ---
 

@@ -58,3 +58,6 @@ All results below reflect real tests executed on hardware. Items not executed ar
 - **Reboot clears presets:** Expected Android `AudioService` behavior; restart Shizuku and tap **Apply** after rebooting.
 - **USB card index changes across reboot:** Observed `card=1` before reboot and `card=0` after reboot; MicRoute avoids hardcoding USB card indexes.
 - **Debug-signed beta APK:** Not signed with a release key; local sideload warnings (e.g. Play Protect) can occur for unsigned debug APKs using Shizuku.
+- **Bluetooth earbuds mic + wired USB-C output simultaneously (not supported):**
+  - When the USB-C adapter is plugged in, `AudioService` runs `setForceUse(FOR_MEDIA, FORCE_NO_BT_A2DP)` (`setBluetoothA2dpOn(false)`) and drops the BT headset from active inputs (`Bluetooth SCO mic` disappears from `GET_DEVICES_INPUTS`).
+  - Even with BT connected alone, `setPreferredDevicesForCapturePreset` does not start the BT HFP/SCO link by itself, and the app (without `BLUETOOTH_CONNECT`) receives a redacted MAC (`XX:XX:XX:XX:C5:89`) whereas `MicRouteCli` (running as `shell`) sees the unredacted MAC, so exact address matching fails for BT SCO devices in `v0.2.0-beta.1`.
