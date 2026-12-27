@@ -9,9 +9,17 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import com.microute.android.R
 import com.microute.android.model.AppTab
@@ -22,11 +30,16 @@ fun MicRouteApp(
     state: MicRouteUiState,
     onSelectTab: (AppTab) -> Unit,
     onSelectDevice: (InputMicDevice) -> Unit,
+    onTogglePreset: (Int) -> Unit,
     onApply: () -> Unit,
     onReset: () -> Unit,
     onLaunchBgmi: () -> Unit,
     onRequestShizukuPermission: () -> Unit,
+    onOpenShizuku: () -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
+    onOpenShizukuDownload: () -> Unit,
     onRefreshHome: () -> Unit,
+    onConsumeFeedback: () -> Unit,
     onRequestRecordPermission: () -> Unit,
     onMicConsentChange: (Boolean) -> Unit,
     onStartMonitor: () -> Unit,
@@ -39,9 +52,31 @@ fun MicRouteApp(
     onExportTxt: () -> Unit,
     onExportJson: () -> Unit,
 ) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    val haptic = LocalHapticFeedback.current
+
+    LaunchedEffect(state.feedbackMessage) {
+        val message = state.feedbackMessage ?: return@LaunchedEffect
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        snackbarHostState.showSnackbar(
+            message = message,
+            duration = SnackbarDuration.Short,
+        )
+        onConsumeFeedback()
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+        },
         bottomBar = {
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -83,10 +118,14 @@ fun MicRouteApp(
                 AppTab.HOME -> HomeScreen(
                     state = state,
                     onSelectDevice = onSelectDevice,
+                    onTogglePreset = onTogglePreset,
                     onApply = onApply,
                     onReset = onReset,
                     onLaunchBgmi = onLaunchBgmi,
                     onRequestPermission = onRequestShizukuPermission,
+                    onOpenShizuku = onOpenShizuku,
+                    onOpenDeveloperOptions = onOpenDeveloperOptions,
+                    onOpenShizukuDownload = onOpenShizukuDownload,
                     onRefresh = onRefreshHome,
                 )
                 AppTab.MIC_TEST -> MicTestScreen(

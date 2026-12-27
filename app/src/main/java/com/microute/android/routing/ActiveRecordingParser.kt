@@ -117,9 +117,13 @@ object ActiveRecordingParser {
         preferredPackage: String = "com.pubg.imobile",
     ): ActiveRecordingInfo? {
         val matches = recordings.filter { rec ->
+            val addrOk = rec.deviceAddress == requested.address ||
+                ((requested.type == InputDeviceCatalog.TYPE_BLUETOOTH_SCO ||
+                    requested.type == InputDeviceCatalog.TYPE_BLE_HEADSET) &&
+                    BtAddressMatcher.matches(requested.address, rec.deviceAddress))
             !rec.silenced &&
                 rec.deviceType == requested.type &&
-                rec.deviceAddress == requested.address
+                addrOk
         }
         return matches.firstOrNull { it.packageName == preferredPackage } ?: matches.firstOrNull()
     }

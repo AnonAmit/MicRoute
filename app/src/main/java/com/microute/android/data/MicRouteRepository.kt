@@ -11,6 +11,7 @@ import com.microute.android.model.PresetRoute
 import com.microute.android.model.RouteStatus
 import com.microute.android.model.ShizukuState
 import com.microute.android.routing.ActiveRecordingParser
+import com.microute.android.routing.BtAddressMatcher
 import com.microute.android.routing.InputDeviceCatalog
 import com.microute.android.service.MicRouteUserService
 import com.microute.android.shizuku.ShizukuClient
@@ -27,9 +28,20 @@ interface MicRouteRepository {
     fun stop()
     fun refreshShizukuState(): ShizukuState
     fun requestShizukuPermission()
-    suspend fun applyPreferredInput(device: InputMicDevice): RouteStatus
-    suspend fun resetPreferredInputs(): RouteStatus
-    suspend fun readPreferredPresets(): Result<List<PresetRoute>>
+    fun isShizukuInstalled(): Boolean
+    fun getPrimaryOutputLabel(): String
+    suspend fun readBtSplitCandidates(): List<InputMicDevice>
+    suspend fun applyPreferredInput(
+        device: InputMicDevice,
+        presetIds: IntArray = CapturePresets.TARGET,
+    ): RouteStatus
+    suspend fun resetPreferredInputs(
+        presetIds: IntArray = CapturePresets.ALL_ARRAY,
+        stopBtSplit: Boolean = false,
+    ): RouteStatus
+    suspend fun readPreferredPresets(
+        presetIds: IntArray = CapturePresets.TARGET,
+    ): Result<List<PresetRoute>>
     suspend fun verifyActiveRoute(
         deviceLabel: String,
         targetKey: MicDeviceKey,
@@ -68,36 +80,101 @@ class DefaultMicRouteRepository(
         shizukuClient.requestPermission()
     }
 
-    override suspend fun applyPreferredInput(device: InputMicDevice): RouteStatus {
+    override fun isShizukuInstalled(): Boolean = shizukuClient.isShizukuInstalledPublic()
+
+    override fun getPrimaryOutputLabel(): String = inputDeviceSource.readPrimaryOutputFriendlyLabel()
+
+    override suspend fun readBtSplitCandidates(): List<InputMicDevice> {
+        if (shizukuClient.refreshState() != ShizukuState.Ready) return emptyList()
+        val primaryOut = inputDeviceSource.readPrimaryOutput() ?: return emptyList()
+        val wiredConnected = primaryOut.first == InputDeviceCatalog.TYPE_USB_HEADSET ||
+            primaryOut.first == InputDeviceCatalog.TYPE_WIRED_HEADSET ||
+            primaryOut.first == WIRED_HEADPHONES_TYPE
+        if (!wiredConnected) return emptyList()
+
+        val res = processClient.listBtHfpDevices()
+        if (res.code != MicRouteUserService.AUDIO_SYSTEM_SUCCESS) return emptyList()
+        return res.btHfpDevices.map { bt ->
+            InputMicDevice(
+                id = 0,
+                type = InputDeviceCatalog.TYPE_BLUETOOTH_SCO,
+                address = bt.address,
+                productName = bt.name,
+                label = InputDeviceCatalog.buildFriendlyLabel(
+                    type = InputDeviceCatalog.TYPE_BLUETOOTH_SCO,
+                    address = bt.address,
+                    productName = bt.name,
+                ),
+                typeLabel = InputDeviceCatalog.typeLabel(InputDeviceCatalog.TYPE_BLUETOOTH_SCO),
+                helperNote = InputDeviceCatalog.buildHelperNote(
+                    type = InputDeviceCatalog.TYPE_BLUETOOTH_SCO,
+                    address = bt.address,
+                    requiresBtSplit = true,
+                ),
+                requiresBtSplit = true,
+            )
+        }
+    }
+
+    override suspend fun applyPreferredInput(
+        device: InputMicDevice,
+        presetIds: IntArray,
+    ): RouteStatus {
         val preflightError = checkReadyStatus()
         if (preflightError != null) return preflightError
 
-        // Primary path: Shizuku newProcess + app_process running the Phase 0 MicRouteCli.
-        // Avoids Shizuku 13.6.0's ServiceStarter crash (LoadedApk.makeApplicationInner NPE)
-        // on Nothing OS 4.1 / Android 16 and ART hiddenapi blocks inside the app process.
-        val cli = processClient.applyPreferredInput(device.type, device.address, CapturePresets.TARGET)
+        val primaryOut = inputDeviceSource.readPrimaryOutput()
+        val wiredOut = primaryOut?.takeIf {
+            it.first == InputDeviceCatalog.TYPE_USB_HEADSET ||
+                it.first == InputDeviceCatalog.TYPE_WIRED_HEADSET ||
+                it.first == WIRED_HEADPHONES_TYPE
+        }
+        val useBtSplit = device.requiresBtSplit ||
+            (device.type == InputDeviceCatalog.TYPE_BLUETOOTH_SCO && wiredOut != null)
+
+        val cli = if (useBtSplit) {
+            processClient.applyBtSplit(
+                btAddress = device.address,
+                capturePresets = presetIds,
+                pinOutputType = wiredOut?.first,
+                pinOutputAddress = wiredOut?.second.orEmpty(),
+            )
+        } else {
+            processClient.applyPreferredInput(device.type, device.address, presetIds)
+        }
+
         if (cli.code == MicRouteUserService.AUDIO_SYSTEM_SUCCESS) {
-            return if (InputDeviceCatalog.allPresetsMatch(cli.presets, device.key, CapturePresets.TARGET)) {
-                verifyActiveRoute(
+            return if (InputDeviceCatalog.allPresetsMatch(cli.presets, device.key, presetIds)) {
+                val base = verifyActiveRoute(
                     deviceLabel = device.label,
                     targetKey = device.key,
                     presets = cli.presets,
                 )
+                if (useBtSplit && base is RouteStatus.RequestedUnverified) {
+                    val scoNote = if (cli.scoAudioState == HFP_AUDIO_CONNECTED) {
+                        "Earbuds mic link is live and game/media output is pinned to wired headphones."
+                    } else {
+                        "Earbuds selected, though Bluetooth SCO link reported state ${cli.scoAudioState}."
+                    }
+                    base.copy(detail = scoNote)
+                } else {
+                    base
+                }
             } else {
                 RouteStatus.Failed(
                     "Call returned 0, but preset readback did not match ${device.label}.",
                 )
             }
         }
-        if (cli.code != MicRouteUserService.ERR_UNSUPPORTED) {
+        if (cli.code != MicRouteUserService.ERR_UNSUPPORTED || useBtSplit) {
             return mapCodeToStatus(cli.code, cli.error)
         }
 
         val call = shizukuClient.withUserService { service ->
-            val rc = service.applyPreferredInput(device.type, device.address, CapturePresets.TARGET)
+            val rc = service.applyPreferredInput(device.type, device.address, presetIds)
             val err = service.lastError.orEmpty()
             val rawReadback = if (rc == MicRouteUserService.AUDIO_SYSTEM_SUCCESS) {
-                service.getPreferredPresets(CapturePresets.TARGET) ?: emptyArray()
+                service.getPreferredPresets(presetIds) ?: emptyArray()
             } else {
                 emptyArray()
             }
@@ -117,7 +194,7 @@ class DefaultMicRouteRepository(
         }
 
         val presets = InputDeviceCatalog.parsePresetEntries(rawReadback)
-        return if (InputDeviceCatalog.allPresetsMatch(presets, device.key, CapturePresets.TARGET)) {
+        return if (InputDeviceCatalog.allPresetsMatch(presets, device.key, presetIds)) {
             verifyActiveRoute(
                 deviceLabel = device.label,
                 targetKey = device.key,
@@ -131,13 +208,16 @@ class DefaultMicRouteRepository(
         }
     }
 
-    override suspend fun resetPreferredInputs(): RouteStatus {
+    override suspend fun resetPreferredInputs(
+        presetIds: IntArray,
+        stopBtSplit: Boolean,
+    ): RouteStatus {
         val preflightError = checkReadyStatus()
         if (preflightError != null) return preflightError
 
-        val cli = processClient.clearPreferredInputs(CapturePresets.TARGET)
+        val cli = processClient.clearPreferredInputs(presetIds, stopBtSplit = stopBtSplit)
         if (cli.code == MicRouteUserService.AUDIO_SYSTEM_SUCCESS) {
-            return if (InputDeviceCatalog.allPresetsCleared(cli.presets, CapturePresets.TARGET)) {
+            return if (InputDeviceCatalog.allPresetsCleared(cli.presets, presetIds)) {
                 RouteStatus.ResetComplete(presets = cli.presets)
             } else {
                 RouteStatus.Failed(
@@ -150,10 +230,10 @@ class DefaultMicRouteRepository(
         }
 
         val call = shizukuClient.withUserService { service ->
-            val rc = service.clearPreferredInputs(CapturePresets.TARGET)
+            val rc = service.clearPreferredInputs(presetIds)
             val err = service.lastError.orEmpty()
             val rawReadback = if (rc == MicRouteUserService.AUDIO_SYSTEM_SUCCESS) {
-                service.getPreferredPresets(CapturePresets.TARGET) ?: emptyArray()
+                service.getPreferredPresets(presetIds) ?: emptyArray()
             } else {
                 emptyArray()
             }
@@ -173,7 +253,7 @@ class DefaultMicRouteRepository(
         }
 
         val presets = InputDeviceCatalog.parsePresetEntries(rawReadback)
-        return if (InputDeviceCatalog.allPresetsCleared(presets, CapturePresets.TARGET)) {
+        return if (InputDeviceCatalog.allPresetsCleared(presets, presetIds)) {
             RouteStatus.ResetComplete(presets = presets)
         } else {
             val detail = if (errMsg.isNotBlank()) " ($errMsg)" else ""
@@ -183,8 +263,8 @@ class DefaultMicRouteRepository(
         }
     }
 
-    override suspend fun readPreferredPresets(): Result<List<PresetRoute>> {
-        val cli = processClient.getPreferredPresets(CapturePresets.TARGET)
+    override suspend fun readPreferredPresets(presetIds: IntArray): Result<List<PresetRoute>> {
+        val cli = processClient.getPreferredPresets(presetIds)
         if (cli.code == MicRouteUserService.AUDIO_SYSTEM_SUCCESS) {
             return Result.success(cli.presets)
         }
@@ -193,7 +273,7 @@ class DefaultMicRouteRepository(
         }
 
         val call = shizukuClient.withUserService { service ->
-            val raw = service.getPreferredPresets(CapturePresets.TARGET) ?: emptyArray()
+            val raw = service.getPreferredPresets(presetIds) ?: emptyArray()
             val err = service.lastError.orEmpty()
             raw to err
         }
@@ -233,9 +313,9 @@ class DefaultMicRouteRepository(
 
         val detail = when {
             audioRes.isFailure || policyRes.isFailure ->
-                "Preset readback matched; could not inspect active recordings via dumpsys."
+                "Applied. Could not inspect active recordings via dumpsys."
             recordings.isEmpty() ->
-                "Preset readback matched; no active recording running to verify."
+                "Applied. Open Mic Test or talk in your app to verify."
             else -> {
                 val other = recordings.first()
                 "Active recording (${other.packageName}) reported ${other.deviceTypeName} @:${other.deviceAddress}."
@@ -268,7 +348,7 @@ class DefaultMicRouteRepository(
         var flingerExcerpt = ""
 
         if (shizukuNow == ShizukuState.Ready) {
-            readPreferredPresets().fold(
+            readPreferredPresets(CapturePresets.ALL_ARRAY).fold(
                 onSuccess = { presets = it },
                 onFailure = { errors.add("Preset readback failed: ${it.message}") },
             )
@@ -371,5 +451,10 @@ class DefaultMicRouteRepository(
             is SecurityException -> RouteStatus.PermissionDenied(combined)
             else -> RouteStatus.Failed(combined)
         }
+    }
+
+    companion object {
+        private const val WIRED_HEADPHONES_TYPE = 4 // AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+        private const val HFP_AUDIO_CONNECTED = 12
     }
 }

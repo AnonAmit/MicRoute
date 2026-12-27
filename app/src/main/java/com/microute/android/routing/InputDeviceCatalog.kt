@@ -60,6 +60,8 @@ object InputDeviceCatalog {
                     productName = raw.productName,
                     label = buildLabel(raw.type, raw.address, raw.productName),
                     typeLabel = typeLabel(raw.type),
+                    helperNote = buildHelperNote(raw.type, raw.address, requiresBtSplit = false),
+                    requiresBtSplit = false,
                 )
             }
             .sortedWith(
@@ -70,6 +72,45 @@ object InputDeviceCatalog {
                     { it.id },
                 ),
             )
+    }
+
+    fun buildFriendlyLabel(type: Int, address: String, productName: String): String = when {
+        type == TYPE_BUILTIN_MIC && address == "bottom" -> "Phone bottom mic"
+        type == TYPE_BUILTIN_MIC && address == "back" -> "Phone top/back mic"
+        type == TYPE_BUILTIN_MIC -> "Phone built-in mic"
+        type == TYPE_USB_HEADSET -> productName.takeIf { it.isNotBlank() && it != "USB Audio" }
+            ?.let { "Wired headset mic · $it" } ?: "Wired headset mic"
+        type == TYPE_WIRED_HEADSET -> "Wired headset mic"
+        type == TYPE_BLUETOOTH_SCO -> productName.takeIf { it.isNotBlank() }
+            ?.let { "Earbuds mic · $it" } ?: "Bluetooth earbuds mic"
+        type == TYPE_BLE_HEADSET -> productName.takeIf { it.isNotBlank() }
+            ?.let { "Bluetooth LE mic · $it" } ?: "Bluetooth LE mic"
+        else -> buildLabel(type, address, productName)
+    }
+
+    fun buildHelperNote(type: Int, address: String, requiresBtSplit: Boolean): String = when {
+        requiresBtSplit -> "Split mode: earbuds mic + wired headphones for games/media"
+        type == TYPE_BUILTIN_MIC && address == "bottom" -> "Best for voice chat & games"
+        type == TYPE_BUILTIN_MIC && address == "back" -> "Secondary mic near the camera"
+        type == TYPE_USB_HEADSET || type == TYPE_WIRED_HEADSET -> "Uses the mic on your wired headset"
+        type == TYPE_BLUETOOTH_SCO || type == TYPE_BLE_HEADSET -> "Uses Bluetooth earbuds mic (opens SCO link)"
+        else -> typeLabel(type)
+    }
+
+    fun allPresetsMatch(
+        presets: List<PresetRoute>,
+        target: MicDeviceKey,
+        expectedPresetIds: IntArray = CapturePresets.TARGET,
+    ): Boolean {
+        val byPreset = presets.associateBy { it.preset }
+        return expectedPresetIds.all { presetId ->
+            val route = byPreset[presetId] ?: return@all false
+            if (route.deviceType != target.type) return@all false
+            val routeAddr = route.address.orEmpty()
+            routeAddr == target.address ||
+                (target.type == TYPE_BLUETOOTH_SCO && BtAddressMatcher.matches(target.address, routeAddr)) ||
+                (target.type == TYPE_BLE_HEADSET && BtAddressMatcher.matches(target.address, routeAddr))
+        }
     }
 
     private fun sortPriority(device: InputMicDevice): Int = when {
@@ -84,8 +125,15 @@ object InputDeviceCatalog {
         devices: List<InputMicDevice>,
         previousKey: MicDeviceKey?,
     ): MicDeviceKey? {
-        if (previousKey != null && devices.any { it.key == previousKey }) {
-            return previousKey
+        if (previousKey != null) {
+            val exact = devices.firstOrNull { it.key == previousKey }
+            if (exact != null) return exact.key
+            if (previousKey.type == TYPE_BLUETOOTH_SCO || previousKey.type == TYPE_BLE_HEADSET) {
+                val fuzzy = devices.firstOrNull {
+                    it.type == previousKey.type && BtAddressMatcher.matches(previousKey.address, it.address)
+                }
+                if (fuzzy != null) return fuzzy.key
+            }
         }
         val bottomMic = devices.firstOrNull {
             it.type == TYPE_BUILTIN_MIC && it.address == "bottom"
@@ -147,18 +195,6 @@ object InputDeviceCatalog {
                     name = name,
                 )
             }
-        }
-    }
-
-    fun allPresetsMatch(
-        presets: List<PresetRoute>,
-        target: MicDeviceKey,
-        expectedPresetIds: IntArray = CapturePresets.TARGET,
-    ): Boolean {
-        val byPreset = presets.associateBy { it.preset }
-        return expectedPresetIds.all { presetId ->
-            val route = byPreset[presetId] ?: return@all false
-            route.deviceType == target.type && (route.address ?: "") == target.address
         }
     }
 

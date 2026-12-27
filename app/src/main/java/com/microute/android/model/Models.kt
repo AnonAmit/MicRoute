@@ -1,22 +1,47 @@
 package com.microute.android.model
 
+data class PresetOption(
+    val id: Int,
+    val title: String,
+    val subtitle: String,
+    val technicalName: String,
+)
+
 object CapturePresets {
     // Verified against MediaRecorder.AudioSource on Android 16 (API 36) in Phase 0/1 dumpsys.
+    const val DEFAULT: Int = 0
     const val MIC: Int = 1                 // BGMI (com.pubg.imobile)
+    const val CAMCORDER: Int = 5
     const val VOICE_RECOGNITION: Int = 6   // YouTube (com.google.android.youtube), Google AS
     const val VOICE_COMMUNICATION: Int = 7 // Discord, Free Fire
+    const val UNPROCESSED: Int = 9
 
     val TARGET: IntArray = intArrayOf(MIC, VOICE_COMMUNICATION, VOICE_RECOGNITION)
+    val DEFAULT_ENABLED: Set<Int> = setOf(MIC, VOICE_COMMUNICATION, VOICE_RECOGNITION)
+    val ALL: Set<Int> = setOf(MIC, VOICE_COMMUNICATION, VOICE_RECOGNITION, CAMCORDER, UNPROCESSED, DEFAULT)
+    val ALL_ARRAY: IntArray = intArrayOf(DEFAULT, MIC, CAMCORDER, VOICE_RECOGNITION, VOICE_COMMUNICATION, UNPROCESSED)
+
+    val OPTIONS: List<PresetOption> = listOf(
+        PresetOption(MIC, "Games", "BGMI and most apps", "MIC"),
+        PresetOption(VOICE_COMMUNICATION, "Voice chat", "Discord, Free Fire, calls", "VOICE_COMMUNICATION"),
+        PresetOption(VOICE_RECOGNITION, "Search & typing", "YouTube, voice typing", "VOICE_RECOGNITION"),
+        PresetOption(CAMCORDER, "Camera & video", "Video recording apps", "CAMCORDER"),
+        PresetOption(UNPROCESSED, "Raw audio", "Pro recorder apps", "UNPROCESSED"),
+        PresetOption(DEFAULT, "Other apps", "System default source", "DEFAULT"),
+    )
 
     fun label(preset: Int): String = when (preset) {
-        0 -> "DEFAULT"
+        DEFAULT -> "DEFAULT"
         MIC -> "MIC"
-        5 -> "CAMCORDER"
+        CAMCORDER -> "CAMCORDER"
         VOICE_RECOGNITION -> "VOICE_RECOGNITION"
         VOICE_COMMUNICATION -> "VOICE_COMMUNICATION"
-        9 -> "UNPROCESSED"
+        UNPROCESSED -> "UNPROCESSED"
         else -> "SOURCE_$preset"
     }
+
+    fun friendlyLabel(preset: Int): String =
+        OPTIONS.firstOrNull { it.id == preset }?.title ?: label(preset)
 }
 
 enum class AppTab(val label: String) {
@@ -37,6 +62,8 @@ data class InputMicDevice(
     val productName: String,
     val label: String,
     val typeLabel: String,
+    val helperNote: String = "",
+    val requiresBtSplit: Boolean = false,
 ) {
     val key: MicDeviceKey
         get() = MicDeviceKey(type = type, address = address)

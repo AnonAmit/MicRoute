@@ -63,4 +63,32 @@ class ShizukuProcessClientTest {
         assertEquals(MicRouteUserService.ERR_UNEXPECTED, result.code)
         assertTrue(result.error.contains("ClassNotFoundException"))
     }
+
+    @Test
+    fun parseCliOutput_parsesBtHfpDevicesScoAndPinnedOutput() {
+        val stdout = """
+            CODE|0
+            BT_HFP|AA:BB:CC:DD:C5:89|CMF Buds 2a|true|12
+            BT_HFP|11:22:33:44:55:66|Headset B|false|10
+            SCO|true|12
+            OUT|5|USB_HEADSET:card=0;device=0
+            PRESET|1|7|AA:BB:CC:DD:C5:89|CMF Buds 2a
+        """.trimIndent()
+
+        val result = ShizukuProcessClient.parseCliOutput(stdout, "", 0)
+
+        assertEquals(0, result.code)
+        assertEquals(2, result.btHfpDevices.size)
+        assertEquals("AA:BB:CC:DD:C5:89", result.btHfpDevices[0].address)
+        assertEquals("CMF Buds 2a", result.btHfpDevices[0].name)
+        assertTrue(result.btHfpDevices[0].isActive)
+        assertEquals(12, result.btHfpDevices[0].audioState)
+        assertFalse(result.btHfpDevices[1].isActive)
+        assertEquals(10, result.btHfpDevices[1].audioState)
+        assertTrue(result.scoStarted)
+        assertEquals(12, result.scoAudioState)
+        assertEquals("USB_HEADSET:card=0;device=0", result.pinnedOutput)
+        assertEquals(1, result.presets.size)
+        assertEquals(7, result.presets[0].deviceType)
+    }
 }

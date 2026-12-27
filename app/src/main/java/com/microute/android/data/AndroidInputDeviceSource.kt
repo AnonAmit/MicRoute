@@ -70,6 +70,30 @@ class AndroidInputDeviceSource(
         return inputs + outputs
     }
 
+    fun readPrimaryOutput(): Pair<Int, String>? {
+        val manager = audioManager ?: return null
+        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val priority = outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
+            ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET }
+            ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES }
+            ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
+            ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+            ?: return null
+        return priority.type to priority.address.orEmpty()
+    }
+
+    fun readPrimaryOutputFriendlyLabel(): String {
+        val manager = audioManager ?: return "System default"
+        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return when {
+            outputs.any { it.type == AudioDeviceInfo.TYPE_USB_HEADSET } -> "USB headphones"
+            outputs.any { it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES } -> "Wired headphones"
+            outputs.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP } -> "Bluetooth audio"
+            outputs.any { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } -> "Phone speaker"
+            else -> "System default"
+        }
+    }
+
     fun readSystemAudioState(): SystemAudioState {
         val manager = audioManager ?: return SystemAudioState("UNKNOWN", false, "Unavailable")
         val mode = when (manager.mode) {

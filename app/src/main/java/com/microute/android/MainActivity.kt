@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,6 +18,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.microute.android.audio.MicTestEngine
 import com.microute.android.data.AndroidInputDeviceSource
 import com.microute.android.data.DefaultMicRouteRepository
+import com.microute.android.data.MicRoutePrefs
 import com.microute.android.shizuku.ShizukuClient
 import com.microute.android.shizuku.ShizukuProcessClient
 import com.microute.android.ui.MicRouteApp
@@ -32,7 +34,11 @@ class MainActivity : ComponentActivity() {
             inputDeviceSource = AndroidInputDeviceSource(appContext),
             processClient = ShizukuProcessClient(appContext),
         )
-        MicRouteViewModel.Factory(repository, MicTestEngine())
+        MicRouteViewModel.Factory(
+            repository = repository,
+            micTestEngine = MicTestEngine(),
+            prefs = MicRoutePrefs(appContext),
+        )
     }
 
     private val recordPermissionLauncher = registerForActivityResult(
@@ -67,11 +73,16 @@ class MainActivity : ComponentActivity() {
                     state = state,
                     onSelectTab = viewModel::selectTab,
                     onSelectDevice = viewModel::selectDevice,
+                    onTogglePreset = viewModel::togglePreset,
                     onApply = viewModel::applySelected,
                     onReset = viewModel::resetRoute,
                     onLaunchBgmi = ::launchBgmi,
                     onRequestShizukuPermission = viewModel::requestShizukuPermission,
+                    onOpenShizuku = ::openShizuku,
+                    onOpenDeveloperOptions = ::openDeveloperOptions,
+                    onOpenShizukuDownload = ::openShizukuDownload,
                     onRefreshHome = viewModel::refreshStatus,
+                    onConsumeFeedback = viewModel::consumeFeedback,
                     onRequestRecordPermission = {
                         recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     },
@@ -108,6 +119,54 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    private fun openShizuku() {
+        val intent = packageManager.getLaunchIntentForPackage(ShizukuClient.SHIZUKU_PACKAGE)
+        if (intent == null) {
+            Toast.makeText(this, "Shizuku is not installed yet.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(intent)
+        } catch (t: Throwable) {
+            Toast.makeText(
+                this,
+                "Could not open Shizuku: ${t.message ?: t.javaClass.simpleName}",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    private fun openDeveloperOptions() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (_: Throwable) {
+            Toast.makeText(
+                this,
+                "Open Settings → About phone → tap Build number 7 times to unlock Developer options.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    private fun openShizukuDownload() {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SHIZUKU_SITE_URL)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            startActivity(intent)
+        } catch (t: Throwable) {
+            Toast.makeText(
+                this,
+                "Could not open link: ${t.message ?: t.javaClass.simpleName}",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
     private fun launchBgmi() {
         // Spec rule: the only interaction with BGMI is the standard launch intent.
         val intent = packageManager.getLaunchIntentForPackage(BGMI_PACKAGE)
@@ -142,5 +201,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val BGMI_PACKAGE = "com.pubg.imobile"
+        private const val SHIZUKU_SITE_URL = "https://shizuku.rikka.app/"
     }
 }

@@ -22,6 +22,8 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -85,7 +87,7 @@ class MicRouteViewModelTest {
     }
 
     @Test
-    fun applyAndReset_updateStatusAndReadbackPresets() = runTest {
+    fun applyAndReset_updateStatusPresetsAndFeedback() = runTest {
         val repo = FakeRepository(initialShizuku = ShizukuState.Ready)
         repo.inputsFlow.value = listOf(bottomMic, usbMic)
         val expectedPresets = listOf(
@@ -110,12 +112,16 @@ class MicRouteViewModelTest {
         assertEquals(bottomMic, repo.lastAppliedDevice)
         assertTrue(vm.uiState.value.routeStatus is RouteStatus.RequestedUnverified)
         assertEquals(expectedPresets, vm.uiState.value.preferredPresets)
+        assertNotNull(vm.uiState.value.feedbackMessage)
+        vm.consumeFeedback()
+        assertNull(vm.uiState.value.feedbackMessage)
 
         vm.resetRoute()
         advanceUntilIdle()
 
         assertTrue(vm.uiState.value.routeStatus is RouteStatus.ResetComplete)
         assertEquals(clearedPresets, vm.uiState.value.preferredPresets)
+        assertEquals("Back to default mic", vm.uiState.value.feedbackMessage)
     }
 
     @Test
@@ -143,6 +149,65 @@ class MicRouteViewModelTest {
         val status = vm.uiState.value.routeStatus as RouteStatus.Verified
         assertEquals("com.pubg.imobile", status.checkedApp)
         assertEquals("MIC", status.source)
+    }
+
+    @Test
+    fun togglePreset_keepsAtLeastOnePresetAndPassesSelectedIdsToApply() = runTest {
+        val repo = FakeRepository(initialShizuku = ShizukuState.Ready)
+        repo.inputsFlow.value = listOf(bottomMic)
+        repo.nextApplyResult = RouteStatus.ResetComplete(emptyList())
+        val vm = MicRouteViewModel(repo)
+        advanceUntilIdle()
+
+        vm.togglePreset(CapturePresets.CAMCORDER)
+        assertTrue(CapturePresets.CAMCORDER in vm.uiState.value.enabledPresets)
+
+        vm.togglePreset(CapturePresets.VOICE_RECOGNITION)
+        vm.togglePreset(CapturePresets.VOICE_COMMUNICATION)
+        vm.togglePreset(CapturePresets.CAMCORDER)
+        assertEquals(setOf(CapturePresets.MIC), vm.uiState.value.enabledPresets)
+
+        // Removing the last remaining preset must be ignored.
+        vm.togglePreset(CapturePresets.MIC)
+        assertEquals(setOf(CapturePresets.MIC), vm.uiState.value.enabledPresets)
+
+        vm.applySelected()
+        advanceUntilIdle()
+        assertEquals(listOf(CapturePresets.MIC), repo.lastAppliedPresets?.toList())
+    }
+
+    @Test
+    fun btSplitCandidates_mergeAndDeduplicateRedactedBtAddress() = runTest {
+        val repo = FakeRepository(initialShizuku = ShizukuState.Ready)
+        val btRedacted = InputMicDevice(
+            id = 40,
+            type = 7,
+            address = "XX:XX:XX:XX:C5:89",
+            productName = "CMF Buds 2a",
+            label = "Bluetooth SCO mic · CMF Buds 2a",
+            typeLabel = "Bluetooth SCO mic",
+        )
+        val btSplit = InputMicDevice(
+            id = 0,
+            type = 7,
+            address = "AA:BB:CC:DD:C5:89",
+            productName = "CMF Buds 2a",
+            label = "Earbuds mic · CMF Buds 2a",
+            typeLabel = "Bluetooth SCO mic",
+            requiresBtSplit = true,
+        )
+        repo.btSplitCandidates = listOf(btSplit)
+        repo.inputsFlow.value = listOf(bottomMic, usbMic)
+
+        val vm = MicRouteViewModel(repo)
+        advanceUntilIdle()
+        assertEquals(3, vm.uiState.value.connectedInputs.size)
+        assertTrue(vm.uiState.value.connectedInputs.any { it.requiresBtSplit })
+
+        // Once the same earbuds appear natively (with redacted MAC), avoid duplicate rows.
+        repo.inputsFlow.value = listOf(bottomMic, usbMic, btRedacted)
+        advanceUntilIdle()
+        assertEquals(3, vm.uiState.value.connectedInputs.size)
     }
 
     @Test
@@ -195,6 +260,7 @@ class MicRouteViewModelTest {
 
         assertTrue(vm.uiState.value.routeStatus is RouteStatus.PermissionDenied)
         assertFalse(vm.uiState.value.isBusy)
+        assertNull(vm.uiState.value.feedbackMessage)
     }
 
     private class FakeRepository(
@@ -203,7 +269,11 @@ class MicRouteViewModelTest {
         val shizukuFlow = MutableStateFlow(initialShizuku)
         val inputsFlow = MutableStateFlow<List<InputMicDevice>>(emptyList())
 
+        var installed: Boolean = initialShizuku != ShizukuState.NotInstalled
+        var outputLabel: String = "USB headphones"
+        var btSplitCandidates: List<InputMicDevice> = emptyList()
         var lastAppliedDevice: InputMicDevice? = null
+        var lastAppliedPresets: IntArray? = null
         var nextApplyResult: RouteStatus = RouteStatus.Failed("not configured")
         var nextResetResult: RouteStatus = RouteStatus.Failed("not configured")
         var nextReadResult: Result<List<PresetRoute>> = Result.success(emptyList())
@@ -216,15 +286,25 @@ class MicRouteViewModelTest {
         override fun stop() {}
         override fun refreshShizukuState(): ShizukuState = shizukuFlow.value
         override fun requestShizukuPermission() {}
+        override fun isShizukuInstalled(): Boolean = installed
+        override fun getPrimaryOutputLabel(): String = outputLabel
+        override suspend fun readBtSplitCandidates(): List<InputMicDevice> = btSplitCandidates
 
-        override suspend fun applyPreferredInput(device: InputMicDevice): RouteStatus {
+        override suspend fun applyPreferredInput(
+            device: InputMicDevice,
+            presetIds: IntArray,
+        ): RouteStatus {
             lastAppliedDevice = device
+            lastAppliedPresets = presetIds
             return nextApplyResult
         }
 
-        override suspend fun resetPreferredInputs(): RouteStatus = nextResetResult
+        override suspend fun resetPreferredInputs(
+            presetIds: IntArray,
+            stopBtSplit: Boolean,
+        ): RouteStatus = nextResetResult
 
-        override suspend fun readPreferredPresets(): Result<List<PresetRoute>> = nextReadResult
+        override suspend fun readPreferredPresets(presetIds: IntArray): Result<List<PresetRoute>> = nextReadResult
 
         override suspend fun verifyActiveRoute(
             deviceLabel: String,

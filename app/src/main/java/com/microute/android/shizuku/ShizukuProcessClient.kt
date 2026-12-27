@@ -28,10 +28,21 @@ class ShizukuProcessClient(
 ) {
     private val mutex = Mutex()
 
+    data class BtHfpDevice(
+        val address: String,
+        val name: String,
+        val isActive: Boolean,
+        val audioState: Int,
+    )
+
     data class CliResult(
         val code: Int,
         val error: String = "",
         val presets: List<PresetRoute> = emptyList(),
+        val btHfpDevices: List<BtHfpDevice> = emptyList(),
+        val scoStarted: Boolean = false,
+        val scoAudioState: Int = 0,
+        val pinnedOutput: String = "",
     )
 
     suspend fun applyPreferredInput(
@@ -45,9 +56,33 @@ class ShizukuProcessClient(
         capturePresets.joinToString(","),
     )
 
-    suspend fun clearPreferredInputs(capturePresets: IntArray): CliResult = runCli(
+    suspend fun applyBtSplit(
+        btAddress: String,
+        capturePresets: IntArray,
+        pinOutputType: Int? = null,
+        pinOutputAddress: String = "",
+    ): CliResult {
+        val args = mutableListOf(
+            "apply-bt-split",
+            btAddress,
+            capturePresets.joinToString(","),
+        )
+        if (pinOutputType != null && pinOutputType > 0) {
+            args.add(pinOutputType.toString())
+            args.add(pinOutputAddress)
+        }
+        return runCli(*args.toTypedArray())
+    }
+
+    suspend fun listBtHfpDevices(): CliResult = runCli("list-bt-hfp")
+
+    suspend fun clearPreferredInputs(
+        capturePresets: IntArray,
+        stopBtSplit: Boolean = false,
+    ): CliResult = runCli(
         "reset",
         capturePresets.joinToString(","),
+        if (stopBtSplit) "true" else "false",
     )
 
     suspend fun getPreferredPresets(capturePresets: IntArray): CliResult = runCli(
@@ -199,6 +234,10 @@ class ShizukuProcessClient(
             var code: Int? = null
             var errMsg: String? = null
             val presetLines = mutableListOf<String>()
+            val btDevices = mutableListOf<BtHfpDevice>()
+            var scoStarted = false
+            var scoState = 0
+            var pinnedOut = ""
 
             for (rawLine in stdout.lineSequence()) {
                 val line = rawLine.trim()
@@ -206,6 +245,32 @@ class ShizukuProcessClient(
                     line.startsWith("CODE|") -> code = line.removePrefix("CODE|").toIntOrNull()
                     line.startsWith("ERR|") -> errMsg = line.removePrefix("ERR|")
                     line.startsWith("PRESET|") -> presetLines.add(line.removePrefix("PRESET|"))
+                    line.startsWith("BT_HFP|") -> {
+                        val parts = line.removePrefix("BT_HFP|").split('|', limit = 4)
+                        if (parts.size >= 4) {
+                            btDevices.add(
+                                BtHfpDevice(
+                                    address = parts[0],
+                                    name = parts[1],
+                                    isActive = parts[2].equals("true", ignoreCase = true),
+                                    audioState = parts[3].toIntOrNull() ?: 0,
+                                ),
+                            )
+                        }
+                    }
+                    line.startsWith("SCO|") -> {
+                        val parts = line.removePrefix("SCO|").split('|', limit = 2)
+                        if (parts.size >= 2) {
+                            scoStarted = parts[0].equals("true", ignoreCase = true)
+                            scoState = parts[1].toIntOrNull() ?: 0
+                        }
+                    }
+                    line.startsWith("OUT|") -> {
+                        val parts = line.removePrefix("OUT|").split('|', limit = 2)
+                        if (parts.size >= 2) {
+                            pinnedOut = parts[1]
+                        }
+                    }
                 }
             }
 
@@ -225,6 +290,10 @@ class ShizukuProcessClient(
                     if (code != MicRouteUserService.AUDIO_SYSTEM_SUCCESS) stderr.trim().take(300) else ""
                 },
                 presets = presets,
+                btHfpDevices = btDevices,
+                scoStarted = scoStarted,
+                scoAudioState = scoState,
+                pinnedOutput = pinnedOut,
             )
         }
     }

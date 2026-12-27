@@ -2,6 +2,7 @@ package com.microute.android.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,6 +35,8 @@ import com.microute.android.audio.MicTestEngine
 import com.microute.android.model.InputMicDevice
 import com.microute.android.model.MicTestPhase
 import com.microute.android.model.MicTestUiState
+import com.microute.android.routing.BtAddressMatcher
+import com.microute.android.routing.InputDeviceCatalog
 import java.util.Locale
 
 @Composable
@@ -58,6 +62,10 @@ fun MicTestScreen(
         micState.phase == MicTestPhase.RECORDING ||
         micState.phase == MicTestPhase.PLAYING
 
+    val selectedFriendlyLabel = selectedDevice?.let {
+        InputDeviceCatalog.buildFriendlyLabel(it.type, it.address, it.productName)
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -72,56 +80,99 @@ fun MicTestScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Text(
-                    text = "In-memory only (max 5s) · Released automatically when leaving",
+                    text = "Tap Monitor, then lightly tap each mic to see which one spikes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        item {
-            DarkRoundedCard {
-                Text(
-                    text = "Consent & Permission",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "Audio stays strictly in RAM for up to 5 seconds so you can verify your physical mic. Nothing is saved to disk or sent anywhere.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Checkbox(
-                        checked = micState.consentAccepted,
-                        onCheckedChange = onConsentChange,
-                    )
+        if (!micState.hasRecordPermission || !micState.consentAccepted) {
+            item {
+                DarkRoundedCard {
                     Text(
-                        text = "Allow temporary in-memory mic capture",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "Permission & Privacy",
+                        style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                }
-                if (!micState.hasRecordPermission) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Audio stays strictly in memory for up to 5 seconds so you can test your mic. Nothing is saved or uploaded, and the mic releases when you leave this tab.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = onRequestRecordPermission,
-                        shape = RoundedCornerShape(12.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onConsentChange(!micState.consentAccepted) },
                     ) {
-                        Text("Grant microphone permission")
+                        Checkbox(
+                            checked = micState.consentAccepted,
+                            onCheckedChange = onConsentChange,
+                        )
+                        Text(
+                            text = "Allow temporary in-memory mic test",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    if (!micState.hasRecordPermission) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = onRequestRecordPermission,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("Grant microphone permission")
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                DarkRoundedCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onConsentChange(false) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Private in-memory test",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Max 5s in RAM · Stops automatically when leaving this tab",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Checkbox(
+                            checked = true,
+                            onCheckedChange = onConsentChange,
+                        )
                     }
                 }
             }
         }
 
         item {
-            val matchesRequested = selectedDevice != null && micState.routedDeviceKey == selectedDevice.key
-            val hasMismatch = selectedDevice != null && micState.routedDeviceKey != null && !matchesRequested
+            val routedKey = micState.routedDeviceKey
+            val matchesRequested = selectedDevice != null && routedKey != null && (
+                routedKey == selectedDevice.key ||
+                    ((routedKey.type == InputDeviceCatalog.TYPE_BLUETOOTH_SCO ||
+                        routedKey.type == InputDeviceCatalog.TYPE_BLE_HEADSET) &&
+                        routedKey.type == selectedDevice.type &&
+                        BtAddressMatcher.matches(selectedDevice.address, routedKey.address))
+                )
+            val hasMismatch = selectedDevice != null && routedKey != null && !matchesRequested
 
             DarkRoundedCard(
                 borderColor = when {
@@ -136,7 +187,7 @@ fun MicTestScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Actual routed device",
+                        text = "Active microphone",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -148,7 +199,7 @@ fun MicTestScreen(
                             borderColor = MicRoutePalette.VerifiedBorder,
                         )
                         hasMismatch -> StatusPill(
-                            text = "Mismatch",
+                            text = "Different mic active",
                             containerColor = MicRoutePalette.AccentRedDim,
                             textColor = MaterialTheme.colorScheme.error,
                             borderColor = MaterialTheme.colorScheme.primary,
@@ -157,7 +208,7 @@ fun MicTestScreen(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = micState.routedDeviceLabel ?: "Start Monitor or Record to read AudioRecord.routedDevice",
+                    text = micState.routedDeviceLabel ?: "Tap Monitor or Record 5s to see which mic is listening",
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (micState.routedDeviceLabel != null) {
                         MaterialTheme.colorScheme.onSurface
@@ -165,10 +216,10 @@ fun MicTestScreen(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
-                if (selectedDevice != null) {
+                if (selectedFriendlyLabel != null) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Selected on Home: ${selectedDevice.label}",
+                        text = "Selected on Home: $selectedFriendlyLabel",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -183,14 +234,14 @@ fun MicTestScreen(
                     borderColor = MicRoutePalette.WarnBorder,
                 ) {
                     Text(
-                        text = "Silence detected",
+                        text = "No sound detected",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MicRoutePalette.WarnText,
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "No audio signal for over 1.5s. Tap each mic gently and check mute, adapter fit, or routed device.",
+                        text = "Silent for over 1.5s. Lightly tap each mic and check mute or your cable/earbuds connection.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MicRoutePalette.WarnText,
                     )
@@ -206,7 +257,7 @@ fun MicTestScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Level & waveform",
+                        text = "Live level",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -251,7 +302,7 @@ fun MicTestScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = "Playing back in-memory sample…",
+                        text = "Playing back your 5s clip…",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -260,7 +311,7 @@ fun MicTestScreen(
                     Text(
                         text = String.format(
                             Locale.US,
-                            "In-memory clip ready (%.1f s).",
+                            "Clip ready in memory (%.1f s). Tap Play to listen.",
                             micState.recordedDurationMs / 1000f,
                         ),
                         style = MaterialTheme.typography.bodySmall,
@@ -280,7 +331,9 @@ fun MicTestScreen(
                     Button(
                         onClick = onStartMonitor,
                         enabled = canCapture,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         contentPadding = PaddingValues(vertical = 13.dp),
                     ) {
@@ -289,7 +342,9 @@ fun MicTestScreen(
                     OutlinedButton(
                         onClick = onStartRecord,
                         enabled = canCapture,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(
                             1.dp,
@@ -313,7 +368,9 @@ fun MicTestScreen(
                     OutlinedButton(
                         onClick = onPlay,
                         enabled = canPlay,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(
                             1.dp,
@@ -330,7 +387,9 @@ fun MicTestScreen(
                     OutlinedButton(
                         onClick = onStop,
                         enabled = isActive,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(
                             1.dp,
@@ -347,7 +406,9 @@ fun MicTestScreen(
                     OutlinedButton(
                         onClick = onClear,
                         enabled = canClear,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(
                             1.dp,
